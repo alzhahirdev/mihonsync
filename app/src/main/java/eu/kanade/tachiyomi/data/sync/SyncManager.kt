@@ -9,28 +9,32 @@ import eu.kanade.tachiyomi.data.backup.create.BackupOptions
 import eu.kanade.tachiyomi.data.backup.models.Backup
 import eu.kanade.tachiyomi.data.backup.models.BackupChapter
 import eu.kanade.tachiyomi.data.backup.models.BackupManga
-import eu.kanade.tachiyomi.data.backup.restore.BackupRestoreJob
+import eu.kanade.tachiyomi.data.backup.restore.BackupRestoreWorker
 import eu.kanade.tachiyomi.data.backup.restore.RestoreOptions
-import eu.kanade.tachiyomi.data.backup.restore.restorers.MangaRestorer
 import eu.kanade.tachiyomi.data.sync.service.GoogleDriveSyncService
 import eu.kanade.tachiyomi.data.sync.service.SyncData
 import eu.kanade.tachiyomi.data.sync.service.SyncYomiSyncService
+import eu.kanade.tachiyomi.util.system.workManager
+import kotlinx.coroutines.flow.toList
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.protobuf.ProtoBuf
 import logcat.LogPriority
 import logcat.logcat
 import tachiyomi.core.common.util.system.logcat
-import tachiyomi.data.Chapters
+import tachiyomi.data.Chapter
 import tachiyomi.data.Database
-import tachiyomi.data.manga.MangaMapper.mapManga
+import tachiyomi.data.manga.MangaMapper
 import tachiyomi.domain.category.interactor.GetCategories
 import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.manga.model.MangaUpdate
+import tachiyomi.domain.manga.repository.MangaRepository
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
 import java.io.IOException
 import java.util.Date
 import kotlin.system.measureTimeMillis
+import kotlin.time.Instant
 
 /**
  * A manager to handle synchronization tasks in the app, such as updating
@@ -47,10 +51,11 @@ class SyncManager(
         ignoreUnknownKeys = true
     },
     private val getCategories: GetCategories = Injekt.get(),
+    private val mangaRepository: MangaRepository = Injekt.get(),
+    private val backupCreatorFactory: BackupCreator.Factory = Injekt.get(),
 ) {
-    private val backupCreator: BackupCreator = BackupCreator(context, false)
+    private val backupCreator: BackupCreator = backupCreatorFactory.create(false)
     private val notifier: SyncNotifier = SyncNotifier(context)
-    private val mangaRestorer: MangaRestorer = MangaRestorer()
 
     enum class SyncService(val value: Int) {
         NONE(0),
@@ -72,8 +77,8 @@ class SyncManager(
     suspend fun syncData() {
         // Reset isSyncing in case it was left over or failed syncing during restore.
         database.transaction {
-            database.mangasQueries.resetIsSyncing()
-            database.chaptersQueries.resetIsSyncing()
+            database.mangaQueries.resetIsSyncing()
+            database.chapterQueries.resetIsSyncing()
         }
 
         val syncOptions = syncPreferences.getSyncSettings()
@@ -90,11 +95,11 @@ class SyncManager(
             privateSettings = syncOptions.privateSettings,
         )
         logcat(LogPriority.DEBUG) { "Begin create backup" }
-        val backupManga = backupCreator.backupMangas(databaseManga, backupOptions)
+        val backupManga = backupCreator.backupMangas(databaseManga, backupOptions).toList()
         val backup = Backup(
-            backupManga = backupCreator.backupMangas(databaseManga, backupOptions),
+            backupManga = backupManga,
             backupCategories = backupCreator.backupCategories(backupOptions),
-            backupSources = backupCreator.backupSources(backupManga),
+            backupSources = backupCreator.backupSources(backupManga.map { it.source }.toSet()),
             backupPreferences = backupCreator.backupAppPreferences(backupOptions),
             backupSourcePreferences = backupCreator.backupSourcePreferences(backupOptions),
             backupExtensionStores = backupCreator.backupExtensionStores(backupOptions),
@@ -180,16 +185,16 @@ class SyncManager(
         val backupUri = writeSyncDataToCache(context, newSyncData)
         logcat(LogPriority.DEBUG) { "Got Backup Uri: $backupUri" }
         if (backupUri != null) {
-            BackupRestoreJob.start(
-                context,
+            BackupRestoreWorker.start(
+                context.workManager,
                 backupUri,
-                sync = true,
-                options = RestoreOptions(
+                RestoreOptions(
                     appSettings = true,
                     sourceSettings = true,
                     libraryEntries = true,
                     extensionStores = true,
                 ),
+                sync = true,
             )
 
             // update the sync timestamp
@@ -218,19 +223,19 @@ class SyncManager(
      * @return a list of all manga stored in the database
      */
     private suspend fun getAllMangaFromDB(): List<Manga> {
-        return database.mangasQueries
-            .getAllManga(::mapManga)
+        return database.mangaQueries
+            .getAllManga(MangaMapper::mapManga)
             .awaitAsList()
     }
 
     private suspend fun getAllMangaThatNeedsSync(): List<Manga> {
-        return database.mangasQueries
-            .getMangasWithFavoriteTimestamp(::mapManga)
+        return database.mangaQueries
+            .getFavorites(MangaMapper::mapManga)
             .awaitAsList()
     }
 
     private suspend fun isMangaDifferent(localManga: Manga, remoteManga: BackupManga): Boolean {
-        val localChapters = database.chaptersQueries.getChaptersByMangaId(localManga.id, 0).awaitAsList()
+        val localChapters = database.chapterQueries.getChaptersByMangaId(localManga.id, 0).awaitAsList()
         val localCategories = getCategories.await(localManga.id).map { it.order }
 
         if (areChaptersDifferent(localChapters, remoteManga.chapters)) {
@@ -248,8 +253,8 @@ class SyncManager(
         return false
     }
 
-    private fun areChaptersDifferent(localChapters: List<Chapters>, remoteChapters: List<BackupChapter>): Boolean {
-        val localChapterMap = localChapters.associateBy { it.url }
+    private fun areChaptersDifferent(localChapters: List<Chapter>, remoteChapters: List<BackupChapter>): Boolean {
+        val localChapterMap = localChapters.associateBy { it.remote_url }
         val remoteChapterMap = remoteChapters.associateBy { it.url }
 
         if (localChapterMap.size != remoteChapterMap.size) {
@@ -333,8 +338,16 @@ class SyncManager(
             val key = Triple(nonFavorite.source, nonFavorite.url, nonFavorite.title)
             localMangaMap[key]?.let { localManga ->
                 if (localManga.favorite != nonFavorite.favorite) {
-                    val updatedManga = localManga.copy(favorite = nonFavorite.favorite)
-                    mangaRestorer.updateManga(updatedManga)
+                    mangaRepository.update(
+                        MangaUpdate(localManga.id) {
+                            favoriteAt = if (nonFavorite.favorite) {
+                                nonFavorite.favoriteModifiedAt?.let { Instant.fromEpochSeconds(it) }
+                                    ?: Manga.UNKNOWN_FAVORITE_AT
+                            } else {
+                                null
+                            }
+                        },
+                    )
                 }
             }
         }

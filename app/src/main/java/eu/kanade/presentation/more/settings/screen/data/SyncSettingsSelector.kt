@@ -5,9 +5,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
-import cafe.adriel.voyager.core.model.StateScreenModel
-import cafe.adriel.voyager.core.model.rememberScreenModel
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.domain.sync.SyncPreferences
@@ -18,22 +18,26 @@ import eu.kanade.tachiyomi.data.backup.create.BackupOptions
 import eu.kanade.tachiyomi.data.sync.SyncDataJob
 import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import mihon.app.di.appGraph
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.LabeledCheckbox
 import tachiyomi.presentation.core.components.LazyColumnWithAction
 import tachiyomi.presentation.core.components.SectionCard
 import tachiyomi.presentation.core.components.material.Scaffold
 import tachiyomi.presentation.core.i18n.stringResource
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
 
 class SyncSettingsSelector : Screen() {
     @Composable
     override fun Content() {
         val context = LocalContext.current
         val navigator = LocalNavigator.currentOrThrow
-        val model = rememberScreenModel { SyncSettingsSelectorModel() }
+        val scope = rememberCoroutineScope()
+        val model = remember { SyncSettingsSelectorModel(context.appGraph.syncPreferences) }
         val state by model.state.collectAsState()
 
         Scaffold(
@@ -49,11 +53,13 @@ class SyncSettingsSelector : Screen() {
                 contentPadding = contentPadding,
                 actionLabel = stringResource(MR.strings.label_sync),
                 onClickAction = {
-                    if (!SyncDataJob.isAnyJobRunning(context)) {
-                        model.syncNow(context)
-                        navigator.pop()
-                    } else {
-                        context.toast(MR.strings.sync_in_progress)
+                    scope.launch {
+                        if (!SyncDataJob.isAnyJobRunning(context)) {
+                            model.syncNow(context)
+                            navigator.pop()
+                        } else {
+                            context.toast(MR.strings.sync_in_progress)
+                        }
                     }
                 },
             ) {
@@ -92,10 +98,14 @@ class SyncSettingsSelector : Screen() {
 }
 
 private class SyncSettingsSelectorModel(
-    val syncPreferences: SyncPreferences = Injekt.get(),
-) : StateScreenModel<SyncSettingsSelectorModel.State>(
-    State(syncOptionsToBackupOptions(syncPreferences.getSyncSettings())),
+    private val syncPreferences: SyncPreferences,
 ) {
+    private val mutableState = MutableStateFlow(
+        State(syncOptionsToBackupOptions(syncPreferences.getSyncSettings())),
+    )
+
+    val state: StateFlow<SyncSettingsSelectorModel.State> = mutableState.asStateFlow()
+
     fun toggle(setter: (BackupOptions, Boolean) -> BackupOptions, enabled: Boolean) {
         mutableState.update {
             val updatedOptions = setter(it.options, enabled)

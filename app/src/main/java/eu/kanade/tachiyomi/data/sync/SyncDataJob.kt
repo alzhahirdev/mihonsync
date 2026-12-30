@@ -64,10 +64,9 @@ class SyncDataJob(private val context: Context, workerParams: WorkerParameters) 
 
         private val jobTagList = listOf(TAG_AUTO, TAG_MANUAL)
 
-        fun isAnyJobRunning(context: Context): Boolean {
+        suspend fun isAnyJobRunning(context: Context): Boolean {
             return jobTagList.any { context.workManager.isRunning(it) }
         }
-
         fun setupTask(context: Context, prefInterval: Int? = null) {
             val syncPreferences = Injekt.get<SyncPreferences>()
             val interval = prefInterval ?: syncPreferences.syncInterval().get()

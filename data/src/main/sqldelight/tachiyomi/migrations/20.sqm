@@ -1,0 +1,52 @@
+-- The sync feature tracks user-driven changes with a per-row counter, so a device can tell whether
+-- its state moved away from the backup it last exchanged. Sync-driven writes set is_syncing to hold
+-- the counter while the incoming state is applied.
+
+ALTER TABLE manga ADD COLUMN version INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE manga ADD COLUMN is_syncing INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE manga ADD COLUMN last_modified_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE chapter ADD COLUMN version INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE chapter ADD COLUMN is_syncing INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE chapter ADD COLUMN last_modified_at INTEGER NOT NULL DEFAULT 0;
+
+CREATE TRIGGER update_manga_version AFTER UPDATE ON manga
+BEGIN
+    UPDATE manga SET version = version + 1
+    WHERE id = new.id
+    AND new.is_syncing = 0
+    AND (
+        new.remote_url != old.remote_url OR
+        new.remote_description != old.remote_description OR
+        (new.user_favorite_at IS NULL) != (old.user_favorite_at IS NULL)
+    );
+END;
+
+CREATE TRIGGER update_last_modified_at_manga AFTER UPDATE ON manga
+BEGIN
+    UPDATE manga
+    SET last_modified_at = strftime('%s', 'now')
+    WHERE id = new.id;
+END;
+
+CREATE TRIGGER update_chapter_and_manga_version AFTER UPDATE ON chapter
+WHEN new.is_syncing = 0
+AND (
+    new.user_read != old.user_read OR
+    new.user_bookmark != old.user_bookmark OR
+    new.user_last_page_read != old.user_last_page_read
+)
+BEGIN
+    UPDATE chapter SET version = version + 1
+    WHERE id = new.id;
+
+    UPDATE manga SET version = version + 1
+    WHERE id = new.manga_id
+    AND (SELECT is_syncing FROM manga WHERE id = new.manga_id) = 0;
+END;
+
+CREATE TRIGGER update_last_modified_at_chapter AFTER UPDATE ON chapter
+BEGIN
+    UPDATE chapter
+    SET last_modified_at = strftime('%s', 'now')
+    WHERE id = new.id;
+END;

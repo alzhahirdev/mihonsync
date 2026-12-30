@@ -20,14 +20,15 @@ import com.google.api.services.drive.DriveScopes
 import com.google.api.services.drive.model.File
 import eu.kanade.domain.sync.SyncPreferences
 import eu.kanade.tachiyomi.data.backup.models.Backup
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.protobuf.ProtoBuf
 import logcat.LogPriority
 import logcat.logcat
 import tachiyomi.core.common.i18n.stringResource
-import tachiyomi.core.common.util.lang.withIOContext
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.i18n.MR
 import uy.kohesive.injekt.Injekt
@@ -205,7 +206,7 @@ class GoogleDriveSyncService(context: Context, json: Json, syncPreferences: Sync
 
         PipedOutputStream().use { pos ->
             PipedInputStream(pos).use { pis ->
-                withIOContext {
+                withContext(Dispatchers.IO) {
                     // Start a coroutine or a background thread to write JSON to the PipedOutputStream
                     launch {
                         GZIPOutputStream(pos).use { gzipOutputStream ->
@@ -326,7 +327,7 @@ class GoogleDriveSyncService(context: Context, json: Json, syncPreferences: Sync
         }
         googleDriveService.refreshToken()
 
-        return withIOContext {
+        return withContext(Dispatchers.IO) {
             try {
                 val appDataFileList = getAppDataFileList(drive)
 
@@ -421,7 +422,7 @@ class GoogleDriveService(private val context: Context) {
             .setApprovalPrompt("force")
             .build()
     }
-    internal suspend fun refreshToken() = withIOContext {
+    internal suspend fun refreshToken() = withContext(Dispatchers.IO) {
         val refreshToken = syncPreferences.googleDriveRefreshToken().get()
 
         val jsonFactory: JsonFactory = JacksonFactory.getDefaultInstance()

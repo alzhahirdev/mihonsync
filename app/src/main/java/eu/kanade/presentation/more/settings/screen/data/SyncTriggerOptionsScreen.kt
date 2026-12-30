@@ -4,8 +4,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import cafe.adriel.voyager.core.model.StateScreenModel
-import cafe.adriel.voyager.core.model.rememberScreenModel
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.domain.sync.SyncPreferences
@@ -13,22 +13,25 @@ import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.util.Screen
 import eu.kanade.tachiyomi.data.sync.models.SyncTriggerOptions
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import mihon.app.di.appGraph
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.LabeledCheckbox
 import tachiyomi.presentation.core.components.LazyColumnWithAction
 import tachiyomi.presentation.core.components.SectionCard
 import tachiyomi.presentation.core.components.material.Scaffold
 import tachiyomi.presentation.core.i18n.stringResource
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
 
 class SyncTriggerOptionsScreen : Screen() {
 
     @Composable
     override fun Content() {
+        val context = LocalContext.current
         val navigator = LocalNavigator.currentOrThrow
-        val model = rememberScreenModel { SyncOptionsScreenModel() }
+        val model = remember { SyncOptionsScreenModel(context.appGraph.syncPreferences) }
         val state by model.state.collectAsState()
 
         Scaffold(
@@ -77,12 +80,15 @@ class SyncTriggerOptionsScreen : Screen() {
 }
 
 private class SyncOptionsScreenModel(
-    val syncPreferences: SyncPreferences = Injekt.get(),
-) : StateScreenModel<SyncOptionsScreenModel.State>(
-    State(
-        syncPreferences.getSyncTriggerOptions(),
-    ),
+    private val syncPreferences: SyncPreferences,
 ) {
+    private val mutableState = MutableStateFlow(
+        State(
+            syncPreferences.getSyncTriggerOptions(),
+        ),
+    )
+
+    val state: StateFlow<SyncOptionsScreenModel.State> = mutableState.asStateFlow()
 
     fun toggle(setter: (SyncTriggerOptions, Boolean) -> SyncTriggerOptions, enabled: Boolean) {
         mutableState.update {
